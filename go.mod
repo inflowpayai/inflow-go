@@ -7,7 +7,7 @@ require (
 	github.com/felixge/httpsnoop v1.1.0
 	github.com/gagliardetto/solana-go v1.23.0
 	github.com/holiman/uint256 v1.3.2
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/tempoxyz/mpp-go v0.9.0
 	github.com/x402-foundation/x402/go/v2 v2.31.0
 )
