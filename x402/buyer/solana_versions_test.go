@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -129,6 +130,99 @@ func TestNativeSolanaVersionsAndAttribution(t *testing.T) {
 				t.Fatal("native attribution was lost", string(metadata))
 			}
 		})
+	}
+	t.Run("split falls back to real external signer despite managed capability", func(t *testing.T) {
+		platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/transactions/x402-supported" {
+				t.Error("split offer reached managed payment", r.URL.Path)
+				http.NotFound(w, r)
+				return
+			}
+			json.NewEncoder(w).Encode(x402.BuyerSupportedResponse{Kinds: []x402.SupportedKind{{Scheme: "exact", Network: network, X402Version: 2}}})
+		}))
+		defer platform.Close()
+		external := foundation.Newx402Client()
+		external.Register(foundation.Network(network), svmclient.NewExactSvmScheme(signer, &svm.ClientConfig{RPCURL: rpc.URL}))
+		client, err := buyer.New(buyer.Options{Options: inflow.Options{BaseURL: platform.URL}, External: external})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requirement := x402.PaymentRequirements{Scheme: "exact", Network: network, Amount: "500000", Asset: svm.USDCDevnetAddress, PayTo: solana.NewWallet().PublicKey().String(), MaxTimeoutSeconds: 60,
+			Extra: map[string]any{"feePayer": solana.NewWallet().PublicKey().String(), "recentBlockhash": solana.Hash{}.String(),
+				"splits": []map[string]any{{"payTo": solana.NewWallet().PublicKey().String(), "amount": "40000"}}}}
+		result, err := client.Sign(context.Background(), x402.PaymentRequired{X402Version: 2, Accepts: []x402.PaymentRequirements{requirement}}, buyer.SignOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := svm.DecodeTransaction(result.PaymentPayload.Payload["transaction"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var transfers int
+		for _, instruction := range tx.Message.Instructions {
+			program, err := tx.Message.Program(instruction.ProgramIDIndex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if program == solana.TokenProgramID {
+				transfers++
+			}
+		}
+		if transfers != 2 {
+			t.Fatalf("external wallet built %d token instructions, want two transfer legs", transfers)
+		}
+	})
+}
+
+func TestSolanaSplitOffersSkipManagedSigning(t *testing.T) {
+	network := "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+	var approvals atomic.Int32
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/transactions/x402-supported" {
+			approvals.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(x402.BuyerSupportedResponse{Kinds: []x402.SupportedKind{{Scheme: "exact", Network: network, X402Version: 2}}})
+	}))
+	defer platform.Close()
+	client, err := buyer.New(buyer.Options{Options: inflow.Options{BaseURL: platform.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+	}{
+		{"splits", map[string]any{"splits": []map[string]any{{"payTo": "recipient", "amount": "1"}}}},
+		{"token account", map[string]any{"ataCreationRequired": true}},
+		{"malformed splits", map[string]any{"splits": "invalid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocked := x402.PaymentRequirements{Scheme: "exact", Network: network, Amount: "2", PayTo: "seller", Extra: tc.extra}
+			required := x402.PaymentRequired{X402Version: 2, Resource: &x402.ResourceInfo{URL: "https://seller.example/report"}, Accepts: []x402.PaymentRequirements{blocked}}
+			assertUnsupported := func(err error) {
+				t.Helper()
+				var paymentErr *buyer.Error
+				if !errors.As(err, &paymentErr) || paymentErr.Code != "unsupported-capability" {
+					t.Fatalf("expected unsupported capability, got %v", err)
+				}
+			}
+			_, err := client.Prepare(context.Background(), required, buyer.SignOptions{})
+			assertUnsupported(err)
+			_, err = client.Sign(context.Background(), required, buyer.SignOptions{})
+			assertUnsupported(err)
+			plain := blocked
+			plain.Extra = map[string]any{"splits": []map[string]any{}, "ataCreationRequired": false}
+			required.Accepts = append(required.Accepts, plain)
+			selected, err := client.Select(context.Background(), required)
+			if err != nil || selected == nil || selected.Extra["ataCreationRequired"] != false {
+				t.Fatalf("ordinary managed offer was not selected: %+v (%v)", selected, err)
+			}
+		})
+	}
+	if approvals.Load() != 0 {
+		t.Fatalf("unsupported terms reached approval: %d requests", approvals.Load())
 	}
 }
 

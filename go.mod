@@ -9,7 +9,7 @@ require (
 	github.com/holiman/uint256 v1.3.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/tempoxyz/mpp-go v0.13.1
-	github.com/x402-foundation/x402/go/v2 v2.31.0
+	github.com/x402-foundation/x402/go/v2 v2.34.0
 )
 
 require (

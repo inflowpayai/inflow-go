@@ -39,6 +39,7 @@ func testActualUpstreamMiddleware(t *testing.T, dynamic bool) {
 		{"metered", "upto", true, true, 200, false, "123"},
 		{"zero-metered", "upto", true, true, 200, false, "0"},
 		{"declined", "balance", false, true, 200, false, ""},
+		{"permit2-allowance", "exact", false, true, 200, false, ""},
 		{"handler-failure", "balance", true, true, 500, false, ""},
 		{"handler-panic", "balance", true, true, 200, true, ""},
 		{"settlement-failure", "balance", true, false, 200, false, ""},
@@ -78,6 +79,11 @@ func testActualUpstreamMiddleware(t *testing.T, dynamic bool) {
 					if r.URL.Path == "/v1/x402/verify" {
 						identifier = id
 						events = append(events, "verify")
+						if scenario.name == "permit2-allowance" {
+							w.WriteHeader(http.StatusPreconditionFailed)
+							json.NewEncoder(w).Encode(x402.VerifyResponse{InvalidReason: "permit2_allowance_required"})
+							return
+						}
 						json.NewEncoder(w).Encode(x402.VerifyResponse{IsValid: scenario.verify})
 					} else {
 						if id != identifier {
@@ -135,6 +141,10 @@ func testActualUpstreamMiddleware(t *testing.T, dynamic bool) {
 				if scenario.amount != "" {
 					nethttp.SetSettlementOverrides(w, &foundation.SettlementOverrides{Amount: scenario.amount})
 				}
+				if scenario.name == "settlement-failure" {
+					w.Header().Set("Set-Cookie", "paid=1")
+					w.Header().Set("Content-Disposition", `attachment; filename="paid.csv"`)
+				}
 				w.WriteHeader(scenario.handlerStatus)
 				w.Write([]byte("protected-content"))
 			})
@@ -169,6 +179,7 @@ func testActualUpstreamMiddleware(t *testing.T, dynamic bool) {
 			request := httptest.NewRequest("GET", "http://seller.example/paid", nil)
 			request.Header.Set(x402.HeaderPaymentSignature, base64.StdEncoding.EncodeToString(encode(t, payment)))
 			response := httptest.NewRecorder()
+			response.Header().Set("Access-Control-Allow-Origin", "https://buyer.example")
 			panicked := false
 			func() {
 				defer func() {
@@ -195,6 +206,15 @@ func testActualUpstreamMiddleware(t *testing.T, dynamic bool) {
 			}
 			if strings.Join(events, ",") != strings.Join(want, ",") {
 				t.Fatalf("events %v want %v", events, want)
+			}
+			if scenario.name == "permit2-allowance" && response.Code != http.StatusPreconditionFailed {
+				t.Fatalf("allowance rejection returned %d, want 412", response.Code)
+			}
+			if scenario.name == "settlement-failure" {
+				headers := response.Result().Header
+				if headers.Get("Set-Cookie") != "" || headers.Get("Content-Disposition") != "" || headers.Get("Access-Control-Allow-Origin") != "https://buyer.example" {
+					t.Fatalf("incorrect response headers after failed settlement: %v", headers)
+				}
 			}
 			if !scenario.panicHandler {
 				if scenario.verify && scenario.settle && scenario.handlerStatus == 200 {
