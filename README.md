@@ -207,7 +207,7 @@ under your application's data-retention policy.
 
 Import `github.com/inflowpayai/inflow-go/x402` for V2 payment types, InFlow configuration types,
 payment identifiers, and sponsorship declarations. Standard payment types are aliases of
-`github.com/x402-foundation/x402/go/v2` v2.31.0 types: pass them to upstream APIs without conversions.
+`github.com/x402-foundation/x402/go/v2` v2.34.0 types: pass them to upstream APIs without conversions.
 Importing this package does not import blockchain signers or framework adapters.
 
 ```go
@@ -231,10 +231,13 @@ without modifying the supplied declaration. Use an empty prefix to generate an u
 amounts or convert them into atomic units. Non-plain notation such as `1e3` is returned unchanged.
 The upstream payload and extension maps can contain `json.Number`. InFlow's Buyer preserves exact
 JSON numbers when decoding responses and copying values for hooks and callers. Upstream x402 Go
-2.31.0's custom JSON decoders convert these numbers to `float64`, even when the caller uses
+2.34.0's custom JSON decoders convert these numbers to `float64`, even when the caller uses
 `json.Decoder.UseNumber`; direct decoding through those types can round large numbers. This is
 tracked in [upstream issue #4258](https://github.com/x402-foundation/x402/issues/4258).
 String-encoded payment amounts are unaffected.
+
+Managed signing skips Solana exact offers that split a payment across recipients or require
+recipient token-account creation. A configured external wallet can still sign an eligible offer.
 
 The same upstream version's Solana transaction-version parser rejects `json.Number`, including
 valid versions 0 and 1. InFlow converts only those version entries to Go integers before calling

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -204,6 +205,18 @@ func (c *Client) Supported(ctx context.Context) (x402.BuyerSupportedResponse, er
 func supports(supported x402.BuyerSupportedResponse, requirement x402.PaymentRequirements) bool {
 	if isCircleGateway(requirement) || requirement.Extra["assetTransferMethod"] == "permit2" {
 		return false
+	}
+	if requirement.Scheme == x402.SchemeExact && strings.HasPrefix(requirement.Network, "solana:") {
+		// The managed signer builds one transfer and cannot create recipient token accounts.
+		if splits := requirement.Extra["splits"]; splits != nil {
+			entries, ok := splits.([]any) // Selection and preparation both snapshot the JSON first.
+			if !ok || len(entries) != 0 {
+				return false
+			}
+		}
+		if requirement.Extra["ataCreationRequired"] == true {
+			return false
+		}
 	}
 	for _, kind := range supported.Kinds {
 		if kind.Scheme == requirement.Scheme && kind.Network == requirement.Network {
