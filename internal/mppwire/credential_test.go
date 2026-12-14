@@ -86,12 +86,15 @@ func TestReceiptBridge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if externalID == nil || *externalID == "" {
+		if decoded.Timestamp != value.Timestamp {
+			t.Fatalf("receipt timestamp changed: %q, want %q", decoded.Timestamp, value.Timestamp)
+		}
+		if externalID == nil {
 			if decoded.ExternalID != nil {
-				t.Fatal("upstream presence semantics changed; reassess adapter limitation")
+				t.Fatal("absent externalId became present")
 			}
 		} else if decoded.ExternalID == nil || *decoded.ExternalID != *externalID {
-			t.Fatal("nonempty externalId lost")
+			t.Fatalf("externalId %q was not preserved", *externalID)
 		}
 		if value.ExternalID != externalID {
 			t.Fatal("conversion mutated caller")

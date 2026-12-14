@@ -38,7 +38,7 @@ The `mpp/seller` client uses an InFlow Seller account to validate and process pa
 See [Managed buyer credentials](#managed-buyer-credentials) or
 [Accepting payments](#accepting-payments) for setup and examples.
 
-The following are intentional InFlow behaviors. The comparison applies to `mpp-go v0.9.0`;
+The following are intentional InFlow behaviors. The comparison applies to `mpp-go v0.13.1`;
 [upstream compatibility notes](#upstream-compatibility-notes) link to the relevant source.
 
 | Situation | Upstream MPP Go | InFlow Go | What your application needs to do |
@@ -46,8 +46,8 @@ The following are intentional InFlow behaviors. The comparison applies to `mpp-g
 | A paid request already uses application authentication | The buyer transport writes the payment credential to the challenge's selected field. | `Do` skips offers whose selected credential field is occupied and rejects the request if no compatible offer remains. | A seller can advertise `Payment-Authorization` to keep application authentication in `Authorization`. |
 | A request body cannot be replayed | The transport checks replayability before payment. | `Do` checks replayability before payment. | Supply a working `Request.GetBody` for a request with a body. |
 | A seller checks a payment | Intents can expose separate `Validate` and `Broadcast` operations. | The `Method` adapter implements both; Broadcast revalidates before settlement. Direct `Validate`, `Broadcast`, and `Verify` are also available. | Use Validate for an advisory check, then Broadcast to accept payment. A validation result alone does not permit delivery. |
-| Your service offers subscriptions | The charge convenience helpers select the charge intent. | InFlow supports purchasing a subscription and authorizing access under an existing subscription. | Sellers use `seller.Offer.Subscription`. Buyers pass a subscription challenge to `Fulfil`; supply `PaymentOptions.SubscriptionID` only to use an existing subscription rather than purchase one. See [Accepting payments](#accepting-payments) and [Managed buyer credentials](#managed-buyer-credentials). |
-| Your application forwards challenges or receipts | Credential echoes cannot represent description; receipt formatting omits an explicitly empty externalId. | InFlow retains its own credential and receipt types. | Use InFlow's codecs to retain these fields and full timestamp precision; upstream adapters have the limitations described below. |
+| Your service offers subscriptions | The native helpers can select an intent, but do not call the InFlow request builder for a subscription. | InFlow supports purchasing a subscription and authorizing access under an existing subscription. | Sellers use `seller.Offer.Subscription` with `Protect`. Buyers pass a subscription challenge to `Fulfil`; supply `PaymentOptions.SubscriptionID` only to use an existing subscription rather than purchase one. See [Accepting payments](#accepting-payments) and [Managed buyer credentials](#managed-buyer-credentials). |
+| Your application forwards challenges or receipts | Credential echoes cannot represent `description`; receipt formatting omits an empty `extra` object. | InFlow retains its own credential and receipt types. | Use InFlow's codecs when those fields matter. |
 
 To retain upstream HTTP or MCP transports, obtain an InFlow-compatible payment method with
 `buyerClient.Method` or `sellerClient.Method`. See [split settlement](#using-upstream-methods-and-split-settlement)
@@ -1110,16 +1110,7 @@ card-processing dependency.
 
 ### Upstream compatibility notes
 
-Payment challenges select `Authorization` by omitting `header`, or select
-`Payment-Authorization` explicitly. The managed buyer rejects other explicit values
-before requesting payment. Native mpp-go parsing erases explicit `Authorization`
-and empty values before `Client.Method` receives them, so that native path cannot
-reject those values here. [Upstream issue #323](https://github.com/tempoxyz/mpp-go/issues/323)
-tracks the parser limitation. Use InFlow's challenge parser and direct buyer methods
-when the original header distinction must be checked; custom fields are rejected
-on both buyer paths.
-
-These notes apply to [mpp-go v0.9.0](https://github.com/tempoxyz/mpp-go/tree/v0.9.0).
+These notes apply to [mpp-go v0.13.1](https://github.com/tempoxyz/mpp-go/tree/v0.13.1).
 InFlow can supply payment methods to upstream HTTP and MCP transports. Its existing `Do`,
 `Fulfil`, `Validate`, `Broadcast`, and `Protect` entry points remain available.
 
@@ -1128,33 +1119,46 @@ InFlow can supply payment methods to upstream HTTP and MCP transports. Its exist
    InFlow when requesting approval. A credential returned through the upstream interface cannot echo
    that description; use InFlow's own credential APIs when retaining it is required. Encoded request
    and opaque values, payload numbers, and source are preserved at the adapter boundary.
-   [Upstream types](https://github.com/tempoxyz/mpp-go/blob/v0.9.0/pkg/mpp/challenge.go).
+   [Upstream types](https://github.com/tempoxyz/mpp-go/blob/v0.13.1/pkg/mpp/challenge.go).
 
-2. **Authentication headers.** InFlow preserves an advertised credential header through its codecs,
-   platform requests, and upstream adapters. `Do` uses that field without replacing existing
+2. **Authentication headers.** Omit `header` to use `Authorization`, or advertise `Payment-Authorization`
+   explicitly. Other explicit values are invalid on both buyer paths. InFlow preserves the selected
+   header through its codecs, platform requests, and upstream adapters. `Do` uses it without replacing existing
    application credentials. Configure `Route.Header` for InFlow's seller middleware, or the native
    header option when using upstream middleware.
 
-3. **Subscription entry points.** Upstream `Charge`, its HTTP middleware, and MCP `Charge` select
-   the charge intent. An InFlow subscription method supports upstream's explicit credential lifecycle,
-   but rejects `BuildChargeRequest`. Use InFlow's `Protect` with `Offer.Subscription` to advertise a
+3. **Subscription entry points.** Upstream `Charge`, its HTTP middleware, and MCP `Charge` can select
+   an explicit intent. For a subscription they build a generic request instead of using the prepared
+   InFlow subscription offer, so setting `ChargeParams.Intent` is not enough. An InFlow subscription
+   method supports upstream's explicit credential lifecycle. Use `Protect` with `Offer.Subscription` to advertise a
    subscription over HTTP. Buyers select `Method("inflow", "subscription", options)`; an existing
    subscription is selected with `PaymentOptions.SubscriptionID`.
-   [Upstream charge implementation](https://github.com/tempoxyz/mpp-go/blob/v0.9.0/pkg/server/server.go).
+   [Upstream request builder](https://github.com/tempoxyz/mpp-go/blob/v0.13.1/pkg/server/server.go#L630).
 
 4. **Transport behavior belongs to the selected transport.** InFlow's `Do` makes one paid retry.
    Upstream HTTP defaults to three; select `WithMaxRetries(1)` for one payment attempt. Upstream MCP
    allows up to three paid retries and reuses credentials for the same challenge except following an
    invalid-payload rejection. Its `OnPaymentRequired` callback can decline a payment before an InFlow
-   approval is created. A genuinely different challenge can start another approval. Neither transport
-   makes application fulfillment idempotent.
+   approval is created. A different payable challenge can start another approval unless the transport
+   stops for reconciliation or the caller declines it. An `invalid-challenge` problem returned after
+   payment stops the native retry rather than paying a fresh offer; MCP returns a `ReconciliationError`
+   carrying the submitted credential. Neither transport makes application fulfillment idempotent.
 
 5. **Payment followed by a handler error.** Both seller integrations settle before running the protected
    handler. An application error cannot undo that payment. InFlow's `Protect` includes the receipt on
    the error response; upstream HTTP middleware emits it only for a successful 2xx response. Upstream
    handlers can read `server.ReceiptFromContext` and retain the settlement reference for recovery.
    Do not interpret a missing receipt on an error response as proof that no payment occurred.
-   [Upstream middleware](https://github.com/tempoxyz/mpp-go/blob/v0.9.0/pkg/server/middleware.go).
+   [Upstream middleware](https://github.com/tempoxyz/mpp-go/blob/v0.13.1/pkg/server/middleware.go).
+
+6. **Spending controls.** InFlow `buyer.MethodLimits` interprets amounts by payment method: InFlow
+   currency units, Tempo base units, or CARD cents. Native `WithMaxPayment` and `WithAuthorize`
+   are separate transport options that read an atomic integer amount and a currency from the
+   challenge. They are not replacements for `MethodLimits`.
+
+7. **Offer ordering.** Native HTTP Seller middleware considers `Accept-Payment` when ordering its
+   offers. InFlow `Protect` advertises offers in the configured order after applying `CanOffer`.
+   Set that order explicitly if the first offer matters to your Buyer.
 
 ### Using upstream methods and split settlement
 
@@ -1326,15 +1330,14 @@ from an explicitly empty one. `Timestamp` is an RFC 3339 string, and method exte
 `json.Marshal` also retains the top-level extensions. Reserved fields cannot be overwritten by extensions.
 
 The upstream method adapters return upstream receipt values because their interfaces require them.
-In mpp-go v0.9.0, parsing and formatting a receipt drops an explicitly empty `externalId`; this is
-tracked in [upstream issue #319](https://github.com/tempoxyz/mpp-go/issues/319). Nonempty references
-are retained. This limitation affects upstream HTTP/MCP receipt serialization, not InFlow's own
-`Verify`, `Broadcast`, `Protect`, or receipt codecs. Upstream also formats timestamps to milliseconds
-and omits an empty `extra` object. Use InFlow's own APIs when those exact wire representations matter.
+The bridge preserves absent, empty, and nonempty `externalId` values and the original timestamp
+text when forwarding an InFlow receipt. Upstream still omits an empty `extra` object and formats
+fractional timestamps to milliseconds on receipts constructed directly as upstream values.
+Use InFlow's own APIs when those exact wire representations matter.
 
 ## Development
 
-Requires Go 1.26.10 or later and Make. Run `make verify` for formatting, module tidiness, compilation,
+Requires Go 1.26.11 or later and Make. Run `make verify` for formatting, module tidiness, compilation,
 static analysis, race-enabled tests, package documentation, and a build from a separate consumer
 module. `make format` formats Go source files.
 

@@ -62,8 +62,6 @@ func (m *method) CreateCredential(ctx context.Context, challenge *foundation.Cha
 	if challenge.Method != m.name || challenge.Intent != m.intent {
 		return nil, &Error{Code: Unsupported}
 	}
-	// mpp-go #323 can erase an invalid explicit default during native parsing.
-	// Check values still present before FromChallenge serializes them again.
 	if challenge.Header != "" && !strings.EqualFold(challenge.Header, "Payment-Authorization") {
 		return nil, &mpp.CodecError{Artifact: "challenge", Reason: "header must be omitted or Payment-Authorization"}
 	}
