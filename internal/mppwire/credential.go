@@ -56,7 +56,5 @@ func ToReceipt(value mpp.Receipt) (*foundation.Receipt, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Upstream cannot retain an explicitly empty externalId; keep that limitation
-	// at this adapter boundary rather than changing InFlow's receipt representation.
 	return foundation.ParseReceipt(encoded)
 }

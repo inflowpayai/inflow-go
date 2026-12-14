@@ -99,6 +99,10 @@ func (p *methodPlatform) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeValidation(w, r)
 	case "/v1/mpp/broadcast":
+		if p.failure == "invalid-challenge" {
+			json.NewEncoder(w).Encode(map[string]any{"problem": foundation.ErrInvalidChallenge("test-binding", "already submitted")})
+			return
+		}
 		if p.failure == "pending" {
 			fmt.Fprint(w, `{"problem":{"type":"about:blank","status":409,"title":"Pending"}}`)
 			return
@@ -107,7 +111,7 @@ func (p *methodPlatform) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unavailable", 400)
 			return
 		}
-		fmt.Fprint(w, `{"receipt":{"method":"inflow","reference":"test","status":"success","timestamp":"2026-09-28T00:00:00.123456789Z","challengeId":"test-binding","settlement":{"amount":"1","currency":"USDC"}}}`)
+		fmt.Fprint(w, `{"receipt":{"method":"inflow","reference":"test","status":"success","timestamp":"2026-09-28T00:00:00.123456789Z","externalId":"","challengeId":"test-binding","settlement":{"amount":"1","currency":"USDC"}}}`)
 	default:
 		http.NotFound(w, r)
 	}
@@ -139,7 +143,7 @@ func methodSetup(t *testing.T, failure string) (*methodPlatform, fs.Method, *fs.
 }
 
 func TestUpstreamHTTPMethodLifecycle(t *testing.T) {
-	for _, failure := range []string{"", "validation", "pending", "uncertain", "handler"} {
+	for _, failure := range []string{"", "validation", "pending", "uncertain", "handler", "invalid-challenge"} {
 		t.Run(failure, func(t *testing.T) {
 			p, _, payment, buyerMethod := methodSetup(t, failure)
 			var requests atomic.Int32
@@ -169,7 +173,7 @@ func TestUpstreamHTTPMethodLifecycle(t *testing.T) {
 				protected.ServeHTTP(w, r)
 			}))
 			defer resource.Close()
-			client, err := fc.NewHTTPClient([]fc.Method{buyerMethod}, fc.WithMaxRetries(1))
+			client, err := fc.NewHTTPClient([]fc.Method{buyerMethod})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,6 +213,8 @@ func TestUpstreamHTTPMethodLifecycle(t *testing.T) {
 				want = 403
 			case "pending":
 				want = 409
+			case "invalid-challenge":
+				want = http.StatusPaymentRequired
 			case "uncertain", "handler":
 				want = 500
 			}
@@ -224,7 +230,7 @@ func TestUpstreamHTTPMethodLifecycle(t *testing.T) {
 			}
 			if failure == "" {
 				receipt, err := mpp.DecodeReceipt(res.Header.Get("Payment-Receipt"))
-				if err != nil || receipt.ChallengeID == nil || *receipt.ChallengeID != "test-binding" {
+				if err != nil || receipt.ChallengeID == nil || *receipt.ChallengeID != "test-binding" || receipt.ExternalID == nil || *receipt.ExternalID != "" || receipt.Timestamp != "2026-09-28T00:00:00.123456789Z" {
 					t.Fatalf("receipt lost: %#v %v", receipt, err)
 				}
 			}
@@ -237,6 +243,73 @@ func TestUpstreamHTTPMethodLifecycle(t *testing.T) {
 				t.Fatalf("calls %v, want %v", p.calls, calls)
 			}
 		})
+	}
+}
+
+func TestNativeHTTPRejectsInvalidCredentialHeaderOffers(t *testing.T) {
+	for _, invalidHeader := range []string{"Authorization", ""} {
+		for _, validAlternative := range []bool{false, true} {
+			t.Run(fmt.Sprintf("header=%q/alternative=%t", invalidHeader, validAlternative), func(t *testing.T) {
+				p, method, payment, buyerMethod := methodSetup(t, "")
+				alternate, err := fs.New(method, "seller.example", strings.Repeat("s", 32), fs.WithRequiresAuth(true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := fs.ChargeParams{Description: "Paid report"}
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Authorization") != "Bearer application-token" {
+						t.Error("application authorization changed during payment")
+					}
+					w.WriteHeader(http.StatusNoContent)
+				})
+				protected := fs.ChargeMiddleware(payment, params)(handler)
+				protectedAlternate := fs.ChargeMiddleware(alternate, params)(handler)
+				resource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Payment-Authorization") != "" {
+						protectedAlternate.ServeHTTP(w, r)
+						return
+					}
+					challenge := httptest.NewRecorder()
+					protected.ServeHTTP(challenge, r)
+					w.Header().Add("WWW-Authenticate", fmt.Sprintf("%s, header=%q", challenge.Header().Get("WWW-Authenticate"), invalidHeader))
+					if validAlternative {
+						challenge := httptest.NewRecorder()
+						protectedAlternate.ServeHTTP(challenge, r)
+						w.Header().Add("WWW-Authenticate", `Bearer realm="application", `+challenge.Header().Get("WWW-Authenticate"))
+					}
+					w.WriteHeader(http.StatusPaymentRequired)
+				}))
+				defer resource.Close()
+				client, err := fc.NewHTTPClient([]fc.Method{buyerMethod})
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.Timeout = 5 * time.Second
+				req, err := http.NewRequest(http.MethodGet, resource.URL+"/report", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if validAlternative {
+					req.Header.Set("Authorization", "Bearer application-token")
+				}
+				res, err := client.Do(req)
+				if res != nil {
+					defer res.Body.Close()
+				}
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if !validAlternative {
+					if len(p.calls) != 1 || (err == nil && (res == nil || res.StatusCode != http.StatusPaymentRequired)) {
+						t.Fatalf("invalid offer was not rejected without payment: calls=%v response=%v err=%v", p.calls, res, err)
+					}
+					return
+				}
+				want := []string{"/v1/mpp/config", "/v1/transactions/mpp", "/v1/mpp/validate", "/v1/mpp/broadcast"}
+				if err != nil || res == nil || res.StatusCode != http.StatusNoContent || !reflect.DeepEqual(p.calls, want) {
+					t.Fatalf("valid alternative was not paid once: calls=%v response=%v err=%v", p.calls, res, err)
+				}
+			})
+		}
 	}
 }
 
@@ -281,7 +354,7 @@ func TestUpstreamSplitLifecycleAndBindings(t *testing.T) {
 }
 
 func TestUpstreamMCPMethods(t *testing.T) {
-	for _, scenario := range []string{"success", "declined", "validation", "pending", "uncertain"} {
+	for _, scenario := range []string{"success", "declined", "validation", "pending", "uncertain", "invalid-challenge"} {
 		t.Run(scenario, func(t *testing.T) {
 			denied := scenario == "declined"
 			p, _, payment, buyerMethod := methodSetup(t, scenario)
@@ -322,6 +395,12 @@ func TestUpstreamMCPMethods(t *testing.T) {
 				return
 			}
 			if scenario != "success" {
+				if scenario == "invalid-challenge" {
+					var reconciliation *mc.ReconciliationError
+					if !errors.As(err, &reconciliation) || reconciliation.Credential == nil {
+						t.Fatalf("expected reconciliation with the submitted credential, got %v", err)
+					}
+				}
 				if err == nil && (result == nil || !result.IsError) {
 					t.Fatal("payment failure released tool result")
 				}
@@ -341,6 +420,14 @@ func TestUpstreamMCPMethods(t *testing.T) {
 			}
 			if result.IsError || result.Meta["custom"] != "retained" || result.Meta[foundation.MCPReceiptMetaKey] == nil {
 				t.Fatalf("lost result or receipt: %#v", result)
+			}
+			receiptJSON, err := json.Marshal(result.Meta[foundation.MCPReceiptMetaKey])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipt mpp.Receipt
+			if err := json.Unmarshal(receiptJSON, &receipt); err != nil || receipt.ExternalID == nil || *receipt.ExternalID != "" || receipt.Timestamp != "2026-09-28T00:00:00.123456789Z" {
+				t.Fatalf("MCP receipt changed: %s (%v)", receiptJSON, err)
 			}
 			p.mu.Lock()
 			defer p.mu.Unlock()
