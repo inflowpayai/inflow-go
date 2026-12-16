@@ -14,10 +14,6 @@ import (
 // Method connects the managed buyer's approval flow to upstream HTTP and MCP clients.
 // The upstream transport controls challenge selection, origins, and payment retries.
 func (c *Client) Method(name, intent string, options PaymentOptions, limits ...MethodLimits) (foundationclient.Method, error) {
-	if (name != mpp.MethodInflow && name != mpp.MethodTempo && name != mpp.MethodCard) ||
-		(intent != mpp.IntentCharge && (name != mpp.MethodInflow || intent != mpp.IntentSubscription)) {
-		return nil, &Error{Code: Unsupported}
-	}
 	check, err := newMethodLimits(name, intent, limits)
 	if err != nil {
 		return nil, err

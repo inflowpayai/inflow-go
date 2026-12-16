@@ -22,6 +22,11 @@ type Options struct {
 	PollInterval time.Duration
 	// WaitTimeout starts after creation returns. Zero selects fifteen minutes.
 	WaitTimeout time.Duration
+	// Methods limits Do to listed pairs. Nil allows all supported pairs, an empty slice allows none.
+	Methods []MethodPolicy
+	// OnChallenge reviews a copy of the selected offer before Do requests a credential.
+	// Returning false, nil returns the unpaid response. Calls may run concurrently.
+	OnChallenge func(context.Context, mpp.Challenge) (bool, error)
 }
 
 type PaymentOptions struct {
@@ -44,11 +49,28 @@ type Client struct {
 	resource     *http.Client
 	pollInterval time.Duration
 	waitTimeout  time.Duration
+	methods      map[methodKey]func(mpp.Challenge) error
+	onChallenge  func(context.Context, mpp.Challenge) (bool, error)
 }
 
 func New(options Options) (*Client, error) {
 	if options.PollInterval < 0 || options.WaitTimeout < 0 {
 		return nil, errors.New("MPP polling interval and wait timeout must not be negative")
+	}
+	var methods map[methodKey]func(mpp.Challenge) error
+	if options.Methods != nil {
+		methods = make(map[methodKey]func(mpp.Challenge) error, len(options.Methods))
+		for _, policy := range options.Methods {
+			key := methodKey{policy.Method, policy.Intent}
+			if methods[key] != nil {
+				return nil, errors.New("duplicate MPP method and intent")
+			}
+			check, err := newMethodLimits(policy.Method, policy.Intent, []MethodLimits{policy.Limits})
+			if err != nil {
+				return nil, err
+			}
+			methods[key] = check
+		}
 	}
 	api, err := platform.New(options.Options)
 	if err != nil {
@@ -65,7 +87,8 @@ func New(options Options) (*Client, error) {
 	}
 	resource := &http.Client{Transport: options.Transport, Timeout: options.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{api: api, resource: resource, pollInterval: options.PollInterval, waitTimeout: options.WaitTimeout}, nil
+	return &Client{api: api, resource: resource, pollInterval: options.PollInterval, waitTimeout: options.WaitTimeout,
+		methods: methods, onChallenge: options.OnChallenge}, nil
 }
 
 // PaymentStatus reads an existing payment without creating or cancelling one.
@@ -135,6 +158,11 @@ func (c *Client) Prepare(ctx context.Context, challenge mpp.Challenge, options P
 
 var pendingTimeout = errors.New("MPP pending budget expired")
 
+func supportedMethod(name, intent string) bool {
+	return (name == mpp.MethodInflow || name == mpp.MethodTempo || name == mpp.MethodCard) &&
+		(intent == mpp.IntentCharge || name == mpp.MethodInflow && intent == mpp.IntentSubscription)
+}
+
 func validate(challenge mpp.Challenge, options PaymentOptions) error {
 	if challenge.Header != nil && !strings.EqualFold(*challenge.Header, "Payment-Authorization") {
 		return &mpp.CodecError{Artifact: "challenge", Reason: "header must be omitted or Payment-Authorization"}
@@ -142,9 +170,7 @@ func validate(challenge mpp.Challenge, options PaymentOptions) error {
 	if _, err := mpp.RenderChallenge(challenge); err != nil {
 		return err
 	}
-	if challenge.Method != mpp.MethodInflow && challenge.Method != mpp.MethodTempo && challenge.Method != mpp.MethodCard ||
-		challenge.Intent != mpp.IntentCharge && challenge.Intent != mpp.IntentSubscription ||
-		challenge.Method != mpp.MethodInflow && challenge.Intent != mpp.IntentCharge {
+	if !supportedMethod(challenge.Method, challenge.Intent) {
 		return &Error{Code: Unsupported}
 	}
 	if options.Merchant != nil && challenge.Method != mpp.MethodCard {

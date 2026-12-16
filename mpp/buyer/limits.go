@@ -11,8 +11,17 @@ import (
 	"github.com/inflowpayai/inflow-go/mpp"
 )
 
-// MethodLimits restricts charge credentials created by a configured Method, not
-// direct Client calls. Empty amount strings and nil allowlists impose no limit;
+// MethodPolicy allows one method and intent in Do. Only charges accept limits.
+type MethodPolicy struct {
+	Method string
+	Intent string
+	Limits MethodLimits
+}
+
+type methodKey struct{ method, intent string }
+
+// MethodLimits restricts charges in Do or a registered Method.
+// Empty amount strings and nil allowlists impose no limit.
 // "0" caps the amount at zero and non-nil empty allowlists reject every value.
 type MethodLimits struct {
 	// MaxAmount uses currency units. InFlow requires Currencies; CARD uses two
@@ -39,6 +48,9 @@ func limitAmount(value string) *big.Rat {
 }
 
 func newMethodLimits(name, intent string, values []MethodLimits) (func(mpp.Challenge) error, error) {
+	if !supportedMethod(name, intent) {
+		return nil, &Error{Code: Unsupported}
+	}
 	if len(values) > 1 {
 		return nil, errors.New("provide at most one MethodLimits value")
 	}
