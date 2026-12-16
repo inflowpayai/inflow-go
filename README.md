@@ -868,8 +868,8 @@ replay a payment workflow after an uncertain network outcome.
 
 ### Payment-aware HTTP requests
 
-`client.Do(request, paymentOptions)` sends a resource request, handles a `402` by fulfilling the
-first supported MPP challenge in the server's order, and sends one paid retry. Use `Fulfil` or
+`client.Do(request, paymentOptions)` sends a resource request. On a `402`, it selects the first
+eligible MPP challenge in the server's order. After approval it sends one paid retry. Use `Fulfil` or
 `Prepare` when your application needs to choose a particular challenge itself. Close the returned
 response body, just as with `http.Client.Do`. InFlow API authentication is not sent to the resource.
 
@@ -885,6 +885,36 @@ if err != nil {
 }
 defer response.Body.Close()
 ```
+
+To review each purchase, configure the client once. This example accepts only one-time InFlow
+charges up to 5 USDC or 5 USDT. Supply your application's `review` function to decide whether
+to request a credential from InFlow.
+
+```go
+client, err := buyer.New(buyer.Options{
+    Options: inflow.Options{Environment: inflow.Sandbox, APIKey: os.Getenv("INFLOW_API_KEY")},
+    Methods: []buyer.MethodPolicy{{
+        Method: mpp.MethodInflow, Intent: mpp.IntentCharge,
+        Limits: buyer.MethodLimits{Currencies: []string{"USDC", "USDT"}, MaxAmount: "5.00"},
+    }},
+    OnChallenge: func(ctx context.Context, offer mpp.Challenge) (bool, error) {
+        return review(ctx, offer)
+    },
+})
+if err != nil { return err }
+```
+
+`Do` skips unlisted method and intent pairs and offers outside their [limits](#optional-buyer-method-limits).
+If no offer passes the policy, `Do` returns a `buyer.Unsupported` error without asking for approval.
+If the seller offers 6 USDC and then 4.50 USDT, only the second reaches `OnChallenge`.
+Return `false, nil` to receive the original unpaid 402 with its body open. No other offer is tried.
+An error stops the request. Returning `true, nil` continues through InFlow approval. Free requests
+and approval polls never prompt. The callback receives a copy and may run concurrently.
+
+Omit `Methods` to allow all supported pairs. An empty slice allows none. List each pair once,
+with or without limits. Allow `inflow/subscription` separately without charge limits and supply
+`PaymentOptions.SubscriptionID` to authorize an existing subscription. The client copies the
+policy at construction. Omitting `OnChallenge` skips application review.
 
 MPP sends its credential in the challenge's selected header, defaulting to `Authorization`.
 A seller can advertise `header="Payment-Authorization"` while application authentication stays
@@ -1157,7 +1187,10 @@ InFlow can supply payment methods to upstream HTTP and MCP transports. Its exist
 6. **Spending controls.** InFlow `buyer.MethodLimits` interprets amounts by payment method: InFlow
    currency units, Tempo base units, or CARD cents. Native `WithMaxPayment` and `WithAuthorize`
    are separate transport options that read an atomic integer amount and a currency from the
-   challenge. They are not replacements for `MethodLimits`.
+   challenge. In mpp-go v0.13.1, an InFlow price of `"1.01"` fails before authorization and
+   `"1"` counts as one raw unit. Keep InFlow decimal prices unchanged and use `MethodLimits`.
+   Native HTTP can try a later offer after a spending check refuses one. For upstream MCP,
+   use registered method limits and `OnPaymentRequired`.
 
 7. **Offer ordering.** Native HTTP Seller middleware considers `Accept-Payment` when ordering its
    offers. InFlow `Protect` advertises offers in the configured order after applying `CanOffer`.
@@ -1251,9 +1284,9 @@ only zero. Nil allowlists impose no restriction; non-nil empty lists permit no v
 currency, recipient or chain information fails a configured restriction. Configuration is copied
 when constructing the method, and request-specific payment options cannot relax it.
 
-Limits belong to the configured method, not the shared InFlow client. Direct `Do`, `Prepare`, and
-`Fulfil` calls bypass that method and its limits. Server policies and approval requirements still
-apply to every path. Method limits are not supported for subscription intents.
+Registered method limits apply only to that method. Managed HTTP `Do` uses its own `Options.Methods`
+and `Options.OnChallenge`. Explicit `Prepare` and `Fulfil` calls bypass both sets of controls.
+InFlow policies and approval requirements apply to every path.
 
 ### Seller split settlement
 
