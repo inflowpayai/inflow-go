@@ -968,9 +968,15 @@ if err != nil {
 mux.Handle("/paid", handler)
 ```
 
-Use a private, high-entropy `MPP_SECRET_KEY`, separate from the InFlow API key. Keep the same
-signing key across instances serving the same routes. Changing it invalidates outstanding
-challenges. `Realm` identifies the protected service; `Lifetime` defaults to five minutes.
+Use a private, high-entropy `MPP_SECRET_KEY`, separate from the InFlow API key. Changing
+the signing key without an overlap invalidates outstanding challenges. `Realm` identifies
+the protected service. `Lifetime` defaults to five minutes.
+
+For routine rotation, keep the old `Route.SecretKey` and set `Route.PreviousSecretKey`
+to the new key on every instance first. Once all instances accept both keys,
+roll out the new `SecretKey` with the old key in `PreviousSecretKey` for verification.
+Only `SecretKey` signs challenges. After the last old signer stops, wait until all
+its challenges expire, then clear `PreviousSecretKey`.
 
 An `Offer` selects exactly one of `Charge`, `Subscription`, or `Tempo`. Use multiple offers to
 advertise alternative prices or payment methods. InFlow offers obtain their recipient from the

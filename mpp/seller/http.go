@@ -27,6 +27,8 @@ type Route struct {
 	Header string
 	// CanOffer selects advertised offers; it does not revoke issued credentials.
 	CanOffer func(*http.Request, Offer) (bool, error)
+	// PreviousSecretKey optionally verifies outstanding challenges. Only SecretKey signs.
+	PreviousSecretKey string
 }
 
 // Protect validates and broadcasts payment before running next. It does not
@@ -234,7 +236,9 @@ func matches(route Route, offer PreparedOffer, credential mpp.Credential) bool {
 	if err != nil || !time.Now().Before(expires) {
 		return false
 	}
-	if !hmac.Equal([]byte(c.ID), []byte(challengeID(c, route.SecretKey))) {
+	active := hmac.Equal([]byte(c.ID), []byte(challengeID(c, route.SecretKey)))
+	previous := route.PreviousSecretKey != "" && hmac.Equal([]byte(c.ID), []byte(challengeID(c, route.PreviousSecretKey)))
+	if !active && !previous {
 		return false
 	}
 	actual, err := requestObject(c.Request)
