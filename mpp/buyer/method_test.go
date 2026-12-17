@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/inflowpayai/inflow-go/internal/mppwire"
@@ -146,5 +147,126 @@ func TestUpstreamCardMethodCopiesMerchantAndPreservesProof(t *testing.T) {
 	credential, err := method.CreateCredential(context.Background(), &native)
 	if err != nil || credential.Payload["extension"] != json.Number("9007199254740993") {
 		t.Fatalf("proof lost: %#v %v", credential, err)
+	}
+}
+
+func TestManualMethodLifecycle(t *testing.T) {
+	for _, mode := range []string{"wait", "cancel", "refused", "fulfil"} {
+		t.Run(mode, func(t *testing.T) {
+			exact := offer(t, "inflow", "5.00", "USD")
+			above := offer(t, "inflow", "5.01", "USD")
+			encoded, err := mpp.EncodeCredential(mpp.Credential{Challenge: exact, Payload: map[string]any{"transactionId": transactionID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var posts, polls, cancels atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /v1/transactions/mpp":
+					posts.Add(1)
+					var input struct {
+						Challenge mpp.Challenge
+						Options   buyer.PaymentOptions
+					}
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						t.Error(err)
+						return
+					}
+					want := transactionID
+					if mode == "fulfil" {
+						want = approvalID
+					}
+					if input.Challenge.Request != exact.Request || input.Options.InstrumentID != want {
+						t.Errorf("unexpected purchase: %+v", input)
+					}
+					fmt.Fprintf(w, `{"state":"pending","transactionId":%q,"approvalId":%q,"retryAfterSeconds":0}`, transactionID, approvalID)
+				case "GET /v1/transactions/" + transactionID + "/mpp":
+					polls.Add(1)
+					if mode == "refused" {
+						fmt.Fprint(w, `{"state":"failed","problem":{"status":403}}`)
+						return
+					}
+					fmt.Fprintf(w, `{"state":"ready","credential":%q}`, encoded)
+				case "POST /v1/approvals/" + approvalID + "/cancel":
+					cancels.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Error(r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer api.Close()
+			client := newClient(t, api, func(o *buyer.Options) {
+				o.Methods = []buyer.MethodPolicy{}
+				o.OnChallenge = func(context.Context, mpp.Challenge) (bool, error) {
+					t.Error("unexpected automatic review")
+					return false, nil
+				}
+			})
+			method, err := client.Method("inflow", "charge", buyer.PaymentOptions{InstrumentID: transactionID}, buyer.MethodLimits{MaxAmount: "5", Currencies: []string{"USD"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			override := buyer.WithPaymentOptions(ctx, buyer.PaymentOptions{InstrumentID: approvalID})
+			for _, c := range []context.Context{ctx, override, buyer.WithPaymentOptions(ctx, buyer.PaymentOptions{})} {
+				if _, err := method.Prepare(c, above); err == nil {
+					t.Fatal("over-limit preparation")
+				}
+				if _, err := method.Fulfil(c, above); err == nil {
+					t.Fatal("over-limit fulfilment")
+				}
+			}
+			for _, wrong := range []mpp.Challenge{monthlyOffer(t), cardChallenge(t)} {
+				_, err := method.Prepare(ctx, wrong)
+				requireCode(t, err, buyer.Unsupported)
+			}
+			if posts.Load() != 0 {
+				t.Fatal("local refusal contacted platform")
+			}
+			var result mpp.Credential
+			if mode == "fulfil" {
+				result, err = method.Fulfil(override, exact)
+			} else {
+				payment, prepareErr := method.Prepare(ctx, exact)
+				if prepareErr != nil {
+					t.Fatal(prepareErr)
+				}
+				if payment.ApprovalID() != approvalID || payment.TransactionID() != transactionID || polls.Load() != 0 {
+					t.Fatal("expected pending approval before Wait")
+				}
+				if mode == "cancel" {
+					if err := payment.Cancel(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				result, err = payment.Wait(ctx)
+				if mode == "wait" {
+					if _, err := payment.Wait(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			switch mode {
+			case "cancel":
+				requireCode(t, err, buyer.Cancelled)
+			case "refused":
+				requireCode(t, err, buyer.Failed)
+			default:
+				if err != nil || result.Challenge.Request != exact.Request {
+					t.Fatal(result, err)
+				}
+			}
+			wantPolls, wantCancels := int32(1), int32(0)
+			if mode == "cancel" {
+				wantPolls = 0
+			}
+			if mode == "cancel" || mode == "refused" {
+				wantCancels = 1
+			}
+			if posts.Load() != 1 || polls.Load() != wantPolls || cancels.Load() != wantCancels {
+				t.Fatal(posts.Load(), polls.Load(), cancels.Load())
+			}
+		})
 	}
 }
