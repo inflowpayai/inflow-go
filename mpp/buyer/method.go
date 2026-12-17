@@ -23,7 +23,7 @@ type Method interface {
 }
 
 // Method configures a reusable buyer for one method and intent.
-// The upstream transport controls challenge selection, origins, and payment retries.
+// Use [MCPMiddleware] to limit payment retries across a tool invocation.
 func (c *Client) Method(name, intent string, options PaymentOptions, limits ...MethodLimits) (Method, error) {
 	check, err := newMethodLimits(name, intent, limits)
 	if err != nil {
@@ -56,6 +56,9 @@ func (m *method) CanHandleChallenge(challenge *foundation.Challenge) bool {
 	}
 	// The upstream matcher has no request context. Payment selectors and merchant
 	// details are validated in CreateCredential after resolving request options.
+	if m.name == mpp.MethodTempo && !supportsTempoCharge(wire) {
+		return false
+	}
 	if m.name == mpp.MethodCard {
 		_, err = mpp.DecodeCardRequest(wire.Request)
 	}

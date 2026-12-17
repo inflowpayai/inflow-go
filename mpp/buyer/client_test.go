@@ -473,6 +473,12 @@ func TestCreationAndPollingFailures(t *testing.T) {
 				if creates.Load() != 1 {
 					t.Fatal("replayed creation")
 				}
+				if phase == "poll" && (response == "http-error" || response == "{") {
+					var failure *buyer.Error
+					if !errors.As(err, &failure) || failure.TransactionID != transactionID || failure.ApprovalID != approvalID {
+						t.Fatalf("missing polling references: %v", err)
+					}
+				}
 				if phase == "poll" && cancels.Load() != 1 {
 					t.Fatal("missing cleanup")
 				}

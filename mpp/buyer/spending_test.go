@@ -119,6 +119,8 @@ func TestManagedMethodPolicy(t *testing.T) {
 		offers  []mpp.Challenge
 		want    string
 	}{
+		{"proof only", nil, []mpp.Challenge{offer(t, "tempo", "0", token)}, ""},
+		{"proof then paid", []buyer.MethodPolicy{tempo}, []mpp.Challenge{offer(t, "tempo", "00", token), offer(t, "tempo", "1", token)}, "tempo-1"},
 		{"empty", []buyer.MethodPolicy{}, []mpp.Challenge{exact}, ""},
 		{"order", []buyer.MethodPolicy{inflow}, []mpp.Challenge{offer(t, "inflow", "6.00", "USDC"), cheap, exact}, cheap.ID},
 		{"over", []buyer.MethodPolicy{inflow}, []mpp.Challenge{high, offer(t, "inflow", "5.01", "USDC")}, ""},

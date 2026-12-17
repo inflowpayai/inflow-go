@@ -77,7 +77,8 @@ func main() {
 	if _, err := mppclient.NewHTTPClient(methods); err != nil {
 		panic(err)
 	}
-	mcpclient.Wrap(mcp.NewClient(&mcp.Implementation{Name: "consumer", Version: "1"}, nil), mcpclient.Config{Methods: methods})
+	agent := mcp.NewClient(&mcp.Implementation{Name: "consumer", Version: "1"}, nil)
+	agent.AddSendingMiddleware(buyer.MCPMiddleware(mcpclient.Config{Methods: methods}))
 	if _, err := method.Fulfil(ctx, challenge); err == nil || err.Error() != "MPP charge amount exceeds MaxAmount" {
 		panic("manual limit was not enforced before payment")
 	}
