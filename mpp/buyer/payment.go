@@ -174,12 +174,12 @@ func (p *Payment) run() {
 			continue
 		}
 		if err != nil {
-			p.err = err
+			p.err = &Error{Code: InvalidResponse, TransactionID: transactionID, ApprovalID: approvalID, Cause: err}
 			return
 		}
 		current, err = platform.Decode[transaction](raw)
 		if err != nil {
-			p.err = &Error{Code: InvalidResponse, Cause: err}
+			p.err = &Error{Code: InvalidResponse, TransactionID: transactionID, ApprovalID: approvalID, Cause: err}
 			return
 		}
 		if current.ApprovalID != "" {

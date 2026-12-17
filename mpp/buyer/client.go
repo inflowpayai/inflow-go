@@ -163,6 +163,13 @@ func supportedMethod(name, intent string) bool {
 		(intent == mpp.IntentCharge || name == mpp.MethodInflow && intent == mpp.IntentSubscription)
 }
 
+func supportsTempoCharge(challenge mpp.Challenge) bool {
+	value, err := mpp.Decode(challenge.Request)
+	request, _ := value.(map[string]any)
+	amount, _ := request["amount"].(string)
+	return err == nil && limitInteger.MatchString(amount) && strings.TrimLeft(amount, "0") != ""
+}
+
 func validate(challenge mpp.Challenge, options PaymentOptions) error {
 	if challenge.Header != nil && !strings.EqualFold(*challenge.Header, "Payment-Authorization") {
 		return &mpp.CodecError{Artifact: "challenge", Reason: "header must be omitted or Payment-Authorization"}
@@ -170,7 +177,7 @@ func validate(challenge mpp.Challenge, options PaymentOptions) error {
 	if _, err := mpp.RenderChallenge(challenge); err != nil {
 		return err
 	}
-	if !supportedMethod(challenge.Method, challenge.Intent) {
+	if !supportedMethod(challenge.Method, challenge.Intent) || challenge.Method == mpp.MethodTempo && !supportsTempoCharge(challenge) {
 		return &Error{Code: Unsupported}
 	}
 	if options.Merchant != nil && challenge.Method != mpp.MethodCard {

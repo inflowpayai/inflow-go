@@ -1353,13 +1353,36 @@ CARD requires the same merchant options as `Fulfil`. Seller methods accept the s
 
 ### MPP over MCP
 
-Use the upstream transport directly; there is no separate InFlow MCP protocol:
+Replace `mcpclient.Wrap(client, config)` with
+`client.AddSendingMiddleware(buyer.MCPMiddleware(config))`. Install this payment
+middleware **once** on a fresh client. Installing both handlers nests independent
+payment loops. An inner handler could pay before the outer approval callback runs.
+Keep your existing `mcpclient.Config`, including the methods, preferences,
+origin checks and `OnPaymentRequired` callback.
+
+The InFlow middleware allows one purchase per tool invocation. It can resend the
+same credential once when the seller explicitly repeats the identical unexpired
+challenge. A hash or Zone credential already represents a broadcast payment and
+is sent once. A resend cannot guarantee that the tool runs only once.
+
+On an uncertain paid response, use `errors.As` to recover
+`*mcpclient.ReconciliationError`. Reconcile its `Credential` before starting
+another purchase. The `Cause` preserves the transport error or JSON-RPC error.
+For payment-required tool results, the cause is a `*jsonrpc.Error` whose
+`Data` contains the payment-required metadata. Treat credentials as sensitive.
+
+Direct upstream `mcpclient.Wrap` can request a new credential after a replacement offer
+or rejected payload. Its three paid attempts combine new payments and resends. A $5
+per-payment limit can admit two $4 requests for the same report.
+[mpp-go #427](https://github.com/tempoxyz/mpp-go/issues/427) tracks separate controls.
+`buyer.Method` enforces its own limits but cannot count retries across a tool invocation.
+For manual `Method.Prepare` or `Method.Fulfil`, the caller controls delivery and reconciliation.
 
 ```go
-agent := mcpclient.Wrap(mcp.NewClient(&mcp.Implementation{Name: "buyer", Version: "1"}, nil),
-    mcpclient.Config{Methods: []mppclient.Method{buyerMethod}})
-// Connect agent using the MCP Go SDK, then call a paid tool through its session.
-_ = agent
+client := mcp.NewClient(&mcp.Implementation{Name: "buyer", Version: "1"}, nil)
+config := mcpclient.Config{Methods: []mppclient.Method{buyerMethod}}
+client.AddSendingMiddleware(buyer.MCPMiddleware(config))
+// Connect client using the MCP Go SDK, then call a paid tool through its session.
 
 // Inside an MCP tool handler, req is *mcp.CallToolRequest.
 result, err := mcpserver.Charge(ctx, payment, req,
@@ -1374,8 +1397,10 @@ return result.WithReceipt(&mcp.CallToolResult{
 The `mcp` import is `github.com/modelcontextprotocol/go-sdk/mcp`; `mcpclient` and `mcpserver` are
 `github.com/tempoxyz/mpp-go/pkg/mcp/client` and `github.com/tempoxyz/mpp-go/pkg/mcp/server`.
 `WithReceipt` preserves the tool's other metadata. Use a distinct scope for each protected tool.
-For zero-amount Tempo identity proofs, use upstream's guarded `mcpclient.Connect` transport;
-untrusted or origin-less sessions cannot obtain a proof by default. Do not bypass those origin checks.
+Managed Tempo payments require a positive amount in base units. A zero-amount charge
+asks for wallet ownership proof. The shared treasury cannot identify an individual Buyer.
+For proofs use an independently controlled wallet and upstream's guarded `mcpclient.Connect` transport.
+Untrusted or origin-less sessions cannot obtain a proof by default. Do not bypass those origin checks.
 
 ### Receipt compatibility
 
