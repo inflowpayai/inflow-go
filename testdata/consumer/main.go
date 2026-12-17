@@ -14,7 +14,9 @@ import (
 	"github.com/inflowpayai/inflow-go/x402"
 	x402buyer "github.com/inflowpayai/inflow-go/x402/buyer"
 	x402seller "github.com/inflowpayai/inflow-go/x402/seller"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	mppclient "github.com/tempoxyz/mpp-go/pkg/client"
+	mcpclient "github.com/tempoxyz/mpp-go/pkg/mcp/client"
 	foundation "github.com/x402-foundation/x402/go/v2"
 	xhttp "github.com/x402-foundation/x402/go/v2/http"
 	"github.com/x402-foundation/x402/go/v2/http/nethttp"
@@ -67,8 +69,17 @@ func main() {
 	if err != nil || method.Name() != mpp.MethodInflow {
 		panic("upstream buyer method contract failed")
 	}
-	if _, ok := method.(mppclient.ChallengeMatcher); !ok {
-		panic("upstream challenge selection missing")
+	var matcher mppclient.ChallengeMatcher = method
+	if matcher.CanHandleChallenge(nil) {
+		panic("unexpected nil challenge match")
+	}
+	methods := []mppclient.Method{method}
+	if _, err := mppclient.NewHTTPClient(methods); err != nil {
+		panic(err)
+	}
+	mcpclient.Wrap(mcp.NewClient(&mcp.Implementation{Name: "consumer", Version: "1"}, nil), mcpclient.Config{Methods: methods})
+	if _, err := method.Fulfil(ctx, challenge); err == nil || err.Error() != "MPP charge amount exceeds MaxAmount" {
+		panic("manual limit was not enforced before payment")
 	}
 	if _, err := tap.New(tap.Options{}).Verify(ctx, tap.Request{}); !errors.Is(err, context.Canceled) {
 		panic("TAP cancellation contract failed")
@@ -133,6 +144,17 @@ func main() {
 	if _, err := upstreamFacilitator.GetSupported(ctx); !errors.Is(err, context.Canceled) {
 		panic("x402 facilitator cancellation contract failed")
 	}
+}
+
+func manualPayment(ctx context.Context, method buyer.Method, challenge mpp.Challenge, cancel bool) (mpp.Credential, error) {
+	payment, err := method.Prepare(ctx, challenge)
+	if err != nil {
+		return mpp.Credential{}, err
+	}
+	if cancel {
+		return mpp.Credential{}, payment.Cancel(ctx)
+	}
+	return payment.Wait(ctx)
 }
 
 func paidHandler(ctx context.Context, handler http.Handler) (http.Handler, error) {

@@ -20,7 +20,7 @@ type MethodPolicy struct {
 
 type methodKey struct{ method, intent string }
 
-// MethodLimits restricts charges in Do or a registered Method.
+// MethodLimits restricts charges in Client.Do or a configured Method.
 // Empty amount strings and nil allowlists impose no limit.
 // "0" caps the amount at zero and non-nil empty allowlists reject every value.
 type MethodLimits struct {

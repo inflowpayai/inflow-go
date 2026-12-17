@@ -1189,8 +1189,9 @@ InFlow can supply payment methods to upstream HTTP and MCP transports. Its exist
    are separate transport options that read an atomic integer amount and a currency from the
    challenge. In mpp-go v0.13.1, an InFlow price of `"1.01"` fails before authorization and
    `"1"` counts as one raw unit. Keep InFlow decimal prices unchanged and use `MethodLimits`.
-   Native HTTP can try a later offer after a spending check refuses one. For upstream MCP,
-   use registered method limits and `OnPaymentRequired`.
+   If the first HTTP offer exceeds `WithMaxPayment`, mpp-go can pay a later offer within
+   the limit. TypeScript's `mppx` stops instead. See [mpp-go #426](https://github.com/tempoxyz/mpp-go/issues/426).
+   For upstream MCP, use registered method limits and `OnPaymentRequired`.
 
 7. **Offer ordering.** Native HTTP Seller middleware considers `Accept-Payment` when ordering its
    offers. InFlow `Protect` advertises offers in the configured order after applying `CanOffer`.
@@ -1246,7 +1247,7 @@ CARD requests or `SubscriptionID` for an existing subscription. Without this hel
 constructor options apply. Supplying options replaces the entire default value; an empty
 `buyer.PaymentOptions{}` clears all defaults. Merchant values are copied when attached, and
 concurrent requests keep independent options. Invalid options fail before payment creation.
-Cancellation and deadlines use the request context. Direct InFlow `Do`, `Prepare`, and `Fulfil`
+Cancellation and deadlines use the request context. `Client.Do`, `Client.Prepare`, and `Client.Fulfil`
 calls use their explicit options argument instead of this context value.
 
 ### Optional buyer method limits
@@ -1284,9 +1285,27 @@ only zero. Nil allowlists impose no restriction; non-nil empty lists permit no v
 currency, recipient or chain information fails a configured restriction. Configuration is copied
 when constructing the method, and request-specific payment options cannot relax it.
 
-Registered method limits apply only to that method. Managed HTTP `Do` uses its own `Options.Methods`
-and `Options.OnChallenge`. Explicit `Prepare` and `Fulfil` calls bypass both sets of controls.
-InFlow policies and approval requirements apply to every path.
+Use the same `buyer.Method` for manual payments with an `mpp.Challenge`. Call
+`buyerMethod.Fulfil(ctx, challenge)` to wait for the credential in one step. To retain the
+payment handle, call `Prepare` and then `Wait` or `Cancel`:
+
+```go
+payment, err := buyerMethod.Prepare(ctx, challenge)
+if err != nil { return err }
+credential, err := payment.Wait(ctx)
+if err != nil { return err }
+```
+
+Both paths enforce the method's limits before contacting InFlow, even when
+`buyer.WithPaymentOptions` replaces the instrument or clears the defaults.
+`Client.Do` uses its own `Options.Methods` and `Options.OnChallenge`. Manual calls do
+not invoke that callback. `Client.Prepare` and `Client.Fulfil` take explicit options
+and apply no method limits. InFlow approval requirements apply to every path.
+
+**Source compatibility.** `Client.Method` returns `buyer.Method`, which embeds upstream
+`client.Method` and `client.ChallengeMatcher`. Pass it directly to upstream HTTP and MCP
+clients. If your interface or function type declares the constructor's exact signature,
+use `(buyer.Method, error)` as its return types.
 
 ### Seller split settlement
 

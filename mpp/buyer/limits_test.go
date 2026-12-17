@@ -150,7 +150,7 @@ func TestMethodLimitsEnforcement(t *testing.T) {
 				t.Fatal(err)
 			}
 			native := limitedChallenge(t, tc.method, tc.request)
-			if got := method.(fc.ChallengeMatcher).CanHandleChallenge(&native); got != tc.allowed {
+			if got := method.CanHandleChallenge(&native); got != tc.allowed {
 				t.Fatalf("matcher %v, want %v", got, tc.allowed)
 			}
 			ctx := buyer.WithPaymentOptions(context.Background(), options)
@@ -158,9 +158,16 @@ func TestMethodLimitsEnforcement(t *testing.T) {
 			if (err == nil) != tc.allowed {
 				t.Fatalf("credential error: %v", err)
 			}
+			wire, err := mppwire.FromChallenge(native)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := method.Fulfil(ctx, wire); (err == nil) != tc.allowed {
+				t.Fatalf("manual fulfilment: %v", err)
+			}
 			wantCalls := int32(0)
 			if tc.allowed {
-				wantCalls = 1
+				wantCalls = 2
 			}
 			if calls.Load() != wantCalls {
 				t.Fatalf("platform calls: %d", calls.Load())

@@ -11,9 +11,20 @@ import (
 	foundation "github.com/tempoxyz/mpp-go/pkg/mpp"
 )
 
-// Method connects the managed buyer's approval flow to upstream HTTP and MCP clients.
+// Method shares payment options and limits across upstream transports and manual payments.
+// WithPaymentOptions replaces the defaults for one call without changing the limits.
+type Method interface {
+	foundationclient.Method
+	foundationclient.ChallengeMatcher
+	// Prepare starts a payment. Call Wait or Cancel on the returned handle.
+	Prepare(context.Context, mpp.Challenge) (*Payment, error)
+	// Fulfil starts a payment and waits for its credential.
+	Fulfil(context.Context, mpp.Challenge) (mpp.Credential, error)
+}
+
+// Method configures a reusable buyer for one method and intent.
 // The upstream transport controls challenge selection, origins, and payment retries.
-func (c *Client) Method(name, intent string, options PaymentOptions, limits ...MethodLimits) (foundationclient.Method, error) {
+func (c *Client) Method(name, intent string, options PaymentOptions, limits ...MethodLimits) (Method, error) {
 	check, err := newMethodLimits(name, intent, limits)
 	if err != nil {
 		return nil, err
@@ -65,14 +76,7 @@ func (m *method) CreateCredential(ctx context.Context, challenge *foundation.Cha
 	if err != nil {
 		return nil, err
 	}
-	if err := m.checkLimits(wire); err != nil {
-		return nil, err
-	}
-	options, overridden := ctx.Value(paymentOptionsKey{}).(PaymentOptions)
-	if !overridden {
-		options = m.options
-	}
-	credential, err := m.client.Fulfil(ctx, wire, copyPaymentOptions(options))
+	credential, err := m.Fulfil(ctx, wire)
 	if err != nil {
 		return nil, err
 	}
@@ -81,4 +85,26 @@ func (m *method) CreateCredential(ctx context.Context, challenge *foundation.Cha
 		return nil, err
 	}
 	return &native, nil
+}
+
+func (m *method) Prepare(ctx context.Context, challenge mpp.Challenge) (*Payment, error) {
+	if challenge.Method != m.name || challenge.Intent != m.intent {
+		return nil, &Error{Code: Unsupported}
+	}
+	if err := m.checkLimits(challenge); err != nil {
+		return nil, err
+	}
+	options, overridden := ctx.Value(paymentOptionsKey{}).(PaymentOptions)
+	if !overridden {
+		options = m.options
+	}
+	return m.client.Prepare(ctx, challenge, copyPaymentOptions(options))
+}
+
+func (m *method) Fulfil(ctx context.Context, challenge mpp.Challenge) (mpp.Credential, error) {
+	payment, err := m.Prepare(ctx, challenge)
+	if err != nil {
+		return mpp.Credential{}, err
+	}
+	return payment.Wait(ctx)
 }
