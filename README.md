@@ -1202,6 +1202,8 @@ InFlow can supply payment methods to upstream HTTP and MCP transports. Its exist
 7. **Offer ordering.** Native HTTP Seller middleware considers `Accept-Payment` when ordering its
    offers. InFlow `Protect` advertises offers in the configured order after applying `CanOffer`.
    Set that order explicitly if the first offer matters to your Buyer.
+   [mpp-go #429](https://github.com/tempoxyz/mpp-go/issues/429) requests a public way to apply
+   the same Buyer preferences to challenges created outside the native middleware.
 
 ### Using upstream methods and split settlement
 
