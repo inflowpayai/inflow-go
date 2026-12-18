@@ -1172,7 +1172,9 @@ InFlow can supply payment methods to upstream HTTP and MCP transports. Its exist
    method supports upstream's explicit credential lifecycle. Use `Protect` with `Offer.Subscription` to advertise a
    subscription over HTTP. Buyers select `Method("inflow", "subscription", options)`; an existing
    subscription is selected with `PaymentOptions.SubscriptionID`.
-   [Upstream request builder](https://github.com/tempoxyz/mpp-go/blob/v0.13.1/pkg/server/server.go#L630).
+   The [upstream request builder](https://github.com/tempoxyz/mpp-go/blob/v0.13.1/pkg/server/server.go#L630)
+   omits the billing period and expiry for subscriptions. [mpp-go #430](https://github.com/tempoxyz/mpp-go/issues/430)
+   requests a way for methods to supply those terms over HTTP and MCP.
 
 4. **Transport behavior belongs to the selected transport.** InFlow's `Do` makes one paid retry.
    Upstream HTTP defaults to three; select `WithMaxRetries(1)` for one payment attempt. Upstream MCP
