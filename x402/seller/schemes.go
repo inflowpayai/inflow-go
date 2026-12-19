@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/inflowpayai/inflow-go/x402"
+	"github.com/inflowpayai/inflow-go/x402/internal/solanasplits"
 	foundation "github.com/x402-foundation/x402/go/v2"
 )
 
@@ -103,6 +104,6 @@ func (s *passthrough) ParsePrice(price foundation.Price, _ foundation.Network) (
 	return foundation.AssetAmount{}, errors.New("expected an asset and atomic amount; use Client.Accepts or Client.Route to resolve the price")
 }
 
-func (s *passthrough) EnhancePaymentRequirements(_ context.Context, requirements foundation.PaymentRequirements, _ foundation.SupportedKind, _ []string) (foundation.PaymentRequirements, error) {
-	return requirements, nil
+func (s *passthrough) EnhancePaymentRequirements(_ context.Context, requirements foundation.PaymentRequirements, kind foundation.SupportedKind, _ []string) (foundation.PaymentRequirements, error) {
+	return requirements, solanasplits.Validate(requirements, kind)
 }
