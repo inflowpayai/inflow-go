@@ -13,9 +13,65 @@ import (
 
 	"github.com/inflowpayai/inflow-go/mpp"
 	"github.com/inflowpayai/inflow-go/mpp/seller"
+	ms "github.com/tempoxyz/mpp-go/pkg/mcp/server"
+	fs "github.com/tempoxyz/mpp-go/pkg/server"
 )
 
 const stripeConfig = `{"sellerId":"seller","supportedMethods":[{"id":"stripe","supportedCurrencies":["USD"],"supportedIntents":["charge"],"methodDetails":{"networkId":"profile_test","paymentMethodTypes":["card","link"]}}]}`
+
+func TestStripeLivemode(t *testing.T) {
+	for _, mode := range []string{"true", "false", "omitted"} {
+		t.Run(mode, func(t *testing.T) {
+			config := stripeConfig
+			if mode != "omitted" {
+				config = strings.Replace(config, `"networkId"`, `"livemode":`+mode+`,"networkId"`, 1)
+			}
+			platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, config) }))
+			defer platform.Close()
+			client := clientFor(t, platform)
+			offer := seller.Offer{Stripe: &seller.StripeOffer{Amount: "1"}}
+			secret := strings.Repeat("s", 32)
+			handler, err := client.Protect(seller.Route{Realm: "seller.example", SecretKey: secret, Offers: []seller.Offer{offer}}, http.NotFoundHandler())
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest("GET", "https://seller.example/paid", nil))
+			challenges, err := mpp.ParseChallenges(response.Header().Values("WWW-Authenticate"))
+			if err != nil || len(challenges) != 1 {
+				t.Fatalf("HTTP challenge: %v %v", challenges, err)
+			}
+			method, err := client.Method(t.Context(), offer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payment, err := fs.New(method, "seller.example", secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := ms.Charge(t.Context(), payment, nil, fs.ChargeParams{MppxScope: "tool:report"})
+			if err != nil || !result.IsChallenge() {
+				t.Fatalf("MCP challenge: %v", err)
+			}
+			var data struct {
+				Challenges []struct{ Request map[string]any }
+			}
+			if err := json.Unmarshal(result.Challenge.Data, &data); err != nil || len(data.Challenges) != 1 {
+				t.Fatalf("MCP data: %s %v", result.Challenge.Data, err)
+			}
+			decoded, err := mpp.Decode(challenges[0].Request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, request := range []map[string]any{decoded.(map[string]any), data.Challenges[0].Request} {
+				value, present := request["methodDetails"].(map[string]any)["livemode"]
+				if present != (mode != "omitted") || present && value != (mode == "true") {
+					t.Fatalf("unexpected livemode: %v", request)
+				}
+			}
+		})
+	}
+}
 
 func TestStripePrepare(t *testing.T) {
 	for _, test := range []struct{ amount, cents string }{

@@ -29,6 +29,7 @@ func (c *Client) prepareStripe(ctx context.Context, offer StripeOffer) (Prepared
 		return PreparedOffer{}, err
 	}
 	var networkID string
+	var livemode *bool
 	var methods []string
 	for _, method := range config.SupportedMethods {
 		if method.ID != mpp.MethodStripe {
@@ -36,6 +37,7 @@ func (c *Client) prepareStripe(ctx context.Context, offer StripeOffer) (Prepared
 		}
 		if slices.Contains(method.SupportedCurrencies, "USD") && slices.Contains(method.SupportedIntents, mpp.IntentCharge) {
 			networkID = method.MethodDetails.NetworkID
+			livemode = method.MethodDetails.Livemode
 			methods = method.MethodDetails.PaymentMethodTypes
 		}
 		break
@@ -63,6 +65,9 @@ func (c *Client) prepareStripe(ctx context.Context, offer StripeOffer) (Prepared
 		}
 	}
 	details := map[string]any{"networkId": networkID, "paymentMethodTypes": methods}
+	if livemode != nil {
+		details["livemode"] = *livemode
+	}
 	if offer.Metadata != nil {
 		details["metadata"] = offer.Metadata
 	}

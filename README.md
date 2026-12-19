@@ -236,8 +236,10 @@ JSON numbers when decoding responses and copying values for hooks and callers. U
 tracked in [upstream issue #4258](https://github.com/x402-foundation/x402/issues/4258).
 String-encoded payment amounts are unaffected.
 
-Managed signing skips Solana exact offers that split a payment across recipients or require
-recipient token-account creation. A configured external wallet can still sign an eligible offer.
+Managed signing supports exact Solana splits when the platform advertises `extra.maxSplits`
+for that network. The limit counts additional recipients beyond the primary, up to eight.
+All recipients must have existing token accounts. If no managed offer matches, a configured
+external wallet can still sign an eligible offer.
 
 The same upstream version's Solana transaction-version parser rejects `json.Number`, including
 valid versions 0 and 1. InFlow converts only those version entries to Go integers before calling

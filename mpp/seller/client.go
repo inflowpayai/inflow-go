@@ -42,6 +42,7 @@ type configuration struct {
 		MethodDetails       struct {
 			mpp.CardMethodDetails
 			Recipient           string                       `json:"recipient"`
+			Livemode            *bool                        `json:"livemode"`
 			NetworkID           string                       `json:"networkId"`
 			PaymentMethodTypes  []string                     `json:"paymentMethodTypes"`
 			CurrencyRails       map[string]rail              `json:"currencyRails"`
