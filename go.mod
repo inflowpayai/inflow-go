@@ -3,7 +3,7 @@ module github.com/inflowpayai/inflow-go
 go 1.26.11
 
 require (
-	github.com/ethereum/go-ethereum v1.17.11
+	github.com/ethereum/go-ethereum v1.17.12
 	github.com/felixge/httpsnoop v1.1.0
 	github.com/gagliardetto/solana-go v1.27.0
 	github.com/holiman/uint256 v1.3.2
